@@ -1,3 +1,4 @@
+#![windows_subsystem = "windows"]
 mod services;
 
 use gpui_kit::base::{Disableable, Scrollbar, ScrollbarHandle as _, ScrollbarMode};
@@ -13,6 +14,16 @@ use gpui_kit::*;
 use services::ServiceItem;
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
+use std::os::windows::process::CommandExt;
+
+trait HiddenCommand: CommandExt {
+    fn hidden(&mut self) -> &mut Self {
+        self.creation_flags(0x08000000);
+        self
+    }
+}
+
+impl HiddenCommand for std::process::Command {}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Filter { All, Running, Stopped, Disabled }
@@ -62,7 +73,7 @@ fn clean_display(service: &ServiceItem) -> String {
 }
 
 fn check_admin() -> bool {
-    Command::new("net").args(["session"]).output().map(|o| o.status.success()).unwrap_or(false)
+    Command::new("net").args(["session"]).hidden().output().map(|o| o.status.success()).unwrap_or(false)
 }
 
 fn sc_error(out: &Output) -> String {
@@ -101,7 +112,7 @@ fn service_info(name: &str) -> (String, String, String, Vec<String>, Vec<String>
     let mut path = "-".to_string();
     let mut logon = "-".to_string();
     let mut deps: Vec<String> = Vec::new();
-    if let Ok(out) = Command::new("sc").args(["qc", name]).output() {
+    if let Ok(out) = Command::new("sc").args(["qc", name]).hidden().output() {
         let text = String::from_utf8_lossy(&out.stdout);
         let mut in_deps = false;
         for line in text.lines() {
@@ -125,7 +136,7 @@ fn service_info(name: &str) -> (String, String, String, Vec<String>, Vec<String>
         }
     }
     let mut desc = "-".to_string();
-    if let Ok(out) = Command::new("sc").args(["qdescription", name]).output() {
+    if let Ok(out) = Command::new("sc").args(["qdescription", name]).hidden().output() {
         let text = String::from_utf8_lossy(&out.stdout);
         let lines: Vec<&str> = text.lines().collect();
         for (i, line) in lines.iter().enumerate() {
@@ -141,7 +152,7 @@ fn service_info(name: &str) -> (String, String, String, Vec<String>, Vec<String>
     }
     if !desc.is_ascii() { desc = "-".to_string(); }
     let mut dependents: Vec<String> = Vec::new();
-    if let Ok(out) = Command::new("sc").args(["enumdepend", name]).output() {
+    if let Ok(out) = Command::new("sc").args(["enumdepend", name]).hidden().output() {
         let text = String::from_utf8_lossy(&out.stdout);
         for line in text.lines() {
             if line.contains("SERVICE_NAME:") {
@@ -155,7 +166,7 @@ fn service_info(name: &str) -> (String, String, String, Vec<String>, Vec<String>
     let mut rec = ["none".to_string(), "none".to_string(), "none".to_string()];
     let mut rec_reset = "-".to_string();
     let mut rec_command = String::new();
-    if let Ok(out) = Command::new("sc").args(["qfailure", name]).output() {
+    if let Ok(out) = Command::new("sc").args(["qfailure", name]).hidden().output() {
         let text = String::from_utf8_lossy(&out.stdout);
         for line in text.lines() {
             if line.contains("RESET_PERIOD") {
@@ -420,13 +431,13 @@ impl RustServ {
     fn run_action(&mut self, action: &str, ix: usize, cx: &mut Context<Self>) {
         let name = self.services[ix].name.clone();
         let output = if action == "restart" {
-            let _ = Command::new("sc").args(["stop", &name]).output();
+            let _ = Command::new("sc").args(["stop", &name]).hidden().output();
             std::thread::sleep(Duration::from_millis(800));
-            Command::new("sc").args(["start", &name]).output()
+            Command::new("sc").args(["start", &name]).hidden().output()
         } else if action == "resume" {
-            Command::new("sc").args(["continue", &name]).output()
+            Command::new("sc").args(["continue", &name]).hidden().output()
         } else {
-            Command::new("sc").args([action, &name]).output()
+            Command::new("sc").args([action, &name]).hidden().output()
         };
         match output {
             Ok(out) if out.status.success() => {
@@ -451,7 +462,7 @@ impl RustServ {
 
     fn set_startup(&mut self, value: &str, label: &str, ix: usize) {
         let name = self.services[ix].name.clone();
-        let output = Command::new("sc").args(["config", &name, "start=", value]).output();
+        let output = Command::new("sc").args(["config", &name, "start=", value]).hidden().output();
         match output {
             Ok(out) if out.status.success() => {
                 self.set_message(format!("✓ {}: startup set to {}", name, label));
@@ -470,7 +481,7 @@ impl RustServ {
 
     fn set_logon(&mut self, account: &str, label: &str, ix: usize) {
         let name = self.services[ix].name.clone();
-        let output = Command::new("sc").args(["config", &name, "obj=", account]).output();
+        let output = Command::new("sc").args(["config", &name, "obj=", account]).hidden().output();
         match output {
             Ok(out) if out.status.success() => {
                 self.set_message(format!("✓ {}: log on as {}", name, label));
@@ -507,7 +518,7 @@ impl RustServ {
             args.push("reboot=".to_string());
             args.push("Service failed, restarting PC".to_string());
         }
-        match Command::new("sc").args(&args).output() {
+        match Command::new("sc").args(&args).hidden().output() {
             Ok(out) if out.status.success() => {
                 self.set_message(format!("✓ {}: recovery saved", name));
                 self.admin_warning = false;
@@ -542,10 +553,12 @@ impl RustServ {
     }
 
     fn restart_as_admin(&mut self, cx: &mut Context<Self>) {
+        if self.is_admin || self.menu_open.is_some() || self.clicks_ignored() { return; }
         if let Ok(exe) = std::env::current_exe() {
             let path = exe.to_string_lossy().replace('\'', "''");
             let _ = Command::new("powershell")
-                .args(["-Command", &format!("Start-Process -FilePath '{}' -Verb RunAs", path)]).spawn();
+                .hidden()
+                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &format!("Start-Process -FilePath '{}' -Verb RunAs", path)]).spawn();
             cx.quit();
         }
     }
@@ -1200,6 +1213,7 @@ impl Render for RustServ {
                                     .hover(|s| s.text_color(rgb(0x00a152)))
                                     .on_click(cx.listener(|_, _, _, _| {
                                         let _ = Command::new("cmd")
+                                            .hidden()
                                             .args(["/C", "start", "https://github.com/FAST3R021"])
                                             .spawn();
                                     }))
