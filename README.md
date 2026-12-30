@@ -4,6 +4,9 @@ A fast, modern replacement for Windows `services.msc`, built with Rust and GPUI.
 
 `services.msc` has barely changed in 20 years. RustServ does the same job in one clean window: search, filter, start, stop and inspect every Windows service without digging through old dialogs.
 
+![RustServ](assets/screenshot.png)
+
+
 ## Download
 
 **[⬇ Download RustServ for Windows](https://github.com/FAST3R021/RustServ/releases/download/v1.1/RustServ-Setup.exe)**
